@@ -1,0 +1,101 @@
+name: Update Ithaca MicroCast
+
+on:
+  schedule:
+    - cron: '37 2,8,14,20 * * *'
+  workflow_dispatch:
+    inputs:
+      cycle:
+        description: 'Optional past HRRR initialization (UTC)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: microcast-publication
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download private inference bundle
+        env:
+          GH_TOKEN: ${{ secrets.MICROCAST_RUNTIME_TOKEN }}
+          RUNTIME_REPO: ${{ vars.MICROCAST_RUNTIME_REPO }}
+        run: |
+          test -n "$RUNTIME_REPO"
+          mkdir -p "$RUNNER_TEMP/runtime_download"
+          mkdir -p "$RUNNER_TEMP/microcast_runtime"
+
+          gh release download runtime-v1 \
+            --repo "$RUNTIME_REPO" \
+            --pattern microcast_runtime.zip \
+            --dir "$RUNNER_TEMP/runtime_download"
+
+          unzip -q \
+            "$RUNNER_TEMP/runtime_download/microcast_runtime.zip" \
+            -d "$RUNNER_TEMP/microcast_runtime"
+
+      - name: Read Python version
+        id: python
+        run: |
+          echo "version=$(cat "$RUNNER_TEMP/microcast_runtime/runtime/python_version.txt")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.python.outputs.version }}
+
+      - name: Install saved inference environment
+        run: |
+          python -m pip install -r \
+            "$RUNNER_TEMP/microcast_runtime/runtime/requirements.txt"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: rolling
+          key: microcast-public-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            microcast-public-v2-
+
+      - name: Run model and rebuild rolling site
+        env:
+          MICROCAST_CYCLE: ${{ inputs.cycle }}
+        run: |
+          python runner.py \
+            --root "$RUNNER_TEMP/microcast_runtime" \
+            --public-cache rolling \
+            --cycle "$MICROCAST_CYCLE"
+
+      - uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: rolling
+          key: microcast-public-v2-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: rolling
+
+  deploy:
+    needs: generate
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Publish validated rolling archive
+        id: deployment
+        uses: actions/deploy-pages@v4
