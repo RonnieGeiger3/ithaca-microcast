@@ -2,7 +2,7 @@ name: Update Ithaca MicroCast
 
 on:
   schedule:
-    - cron: '37 */2 * * *'
+    - cron: '37 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 95
 
     steps:
       - name: Retrieve Aeolus private runtime
@@ -30,9 +30,9 @@ jobs:
           test -n "$GH_TOKEN"
           test -n "$RUNTIME_REPO"
           mkdir -p "$RUNNER_TEMP/aeolus_download" "$RUNNER_TEMP/aeolus_runtime"
-          gh release download runtime-v1 --repo "$RUNTIME_REPO" --pattern aeolus_runtime.zip --dir "$RUNNER_TEMP/aeolus_download"
-          unzip -q "$RUNNER_TEMP/aeolus_download/aeolus_runtime.zip" -d "$RUNNER_TEMP/aeolus_runtime"
-          test -f "$RUNNER_TEMP/aeolus_runtime/runtime/forecast.py"
+          gh release download runtime-v1 --repo "$RUNTIME_REPO" --pattern aeolus_runtime_v4.zip --dir "$RUNNER_TEMP/aeolus_download"
+          unzip -q "$RUNNER_TEMP/aeolus_download/aeolus_runtime_v4.zip" -d "$RUNNER_TEMP/aeolus_runtime"
+          test -f "$RUNNER_TEMP/aeolus_runtime/runtime/publish.py"
 
       - name: Read runtime Python version
         id: python
@@ -45,12 +45,13 @@ jobs:
       - name: Restore exact inference dependencies
         run: python -m pip install -r "$RUNNER_TEMP/aeolus_runtime/runtime/requirements.txt"
 
-      - name: Generate every Aeolus forecast hour
+      - name: Generate fresh HRRR and experimental RRFS forecasts
         env:
           AEOLUS_WORK_DIR: ${{ runner.temp }}/aeolus_work
+          AEOLUS_PUBLIC_URL: https://ronniegeiger3.github.io/ithaca-microcast/
           OMP_NUM_THREADS: '2'
           OPENBLAS_NUM_THREADS: '2'
-        run: python -u "$RUNNER_TEMP/aeolus_runtime/runtime/forecast.py"
+        run: python -u "$RUNNER_TEMP/aeolus_runtime/runtime/publish.py"
 
       - uses: actions/configure-pages@v5
 
