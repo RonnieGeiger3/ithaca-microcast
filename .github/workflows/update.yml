@@ -2,13 +2,8 @@ name: Update Ithaca MicroCast
 
 on:
   schedule:
-    - cron: '37 2,8,14,20 * * *'
+    - cron: '37 */2 * * *'
   workflow_dispatch:
-    inputs:
-      cycle:
-        description: 'Optional past HRRR initialization (UTC)'
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -25,67 +20,44 @@ jobs:
     timeout-minutes: 55
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download private inference bundle
+      - name: Retrieve Aeolus private runtime
         env:
           GH_TOKEN: ${{ secrets.MICROCAST_RUNTIME_TOKEN }}
           RUNTIME_REPO: ${{ vars.MICROCAST_RUNTIME_REPO }}
+        shell: bash
         run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
           test -n "$RUNTIME_REPO"
-          mkdir -p "$RUNNER_TEMP/runtime_download"
-          mkdir -p "$RUNNER_TEMP/microcast_runtime"
+          mkdir -p "$RUNNER_TEMP/aeolus_download" "$RUNNER_TEMP/aeolus_runtime"
+          gh release download runtime-v1 --repo "$RUNTIME_REPO" --pattern aeolus_runtime.zip --dir "$RUNNER_TEMP/aeolus_download"
+          unzip -q "$RUNNER_TEMP/aeolus_download/aeolus_runtime.zip" -d "$RUNNER_TEMP/aeolus_runtime"
+          test -f "$RUNNER_TEMP/aeolus_runtime/runtime/forecast.py"
 
-          gh release download runtime-v1 \
-            --repo "$RUNTIME_REPO" \
-            --pattern microcast_runtime.zip \
-            --dir "$RUNNER_TEMP/runtime_download"
-
-          unzip -q \
-            "$RUNNER_TEMP/runtime_download/microcast_runtime.zip" \
-            -d "$RUNNER_TEMP/microcast_runtime"
-
-      - name: Read Python version
+      - name: Read runtime Python version
         id: python
-        run: |
-          echo "version=$(cat "$RUNNER_TEMP/microcast_runtime/runtime/python_version.txt")" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(cat "$RUNNER_TEMP/aeolus_runtime/runtime/python_version.txt")" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ steps.python.outputs.version }}
 
-      - name: Install saved inference environment
-        run: |
-          python -m pip install -r \
-            "$RUNNER_TEMP/microcast_runtime/runtime/requirements.txt"
+      - name: Restore exact inference dependencies
+        run: python -m pip install -r "$RUNNER_TEMP/aeolus_runtime/runtime/requirements.txt"
 
-      - uses: actions/cache/restore@v4
-        with:
-          path: rolling
-          key: microcast-public-v2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            microcast-public-v2-
-
-      - name: Run model and rebuild rolling site
+      - name: Generate every Aeolus forecast hour
         env:
-          MICROCAST_CYCLE: ${{ inputs.cycle }}
-        run: |
-          python runner.py \
-            --root "$RUNNER_TEMP/microcast_runtime" \
-            --public-cache rolling \
-            --cycle "$MICROCAST_CYCLE"
-
-      - uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: rolling
-          key: microcast-public-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          AEOLUS_WORK_DIR: ${{ runner.temp }}/aeolus_work
+          OMP_NUM_THREADS: '2'
+          OPENBLAS_NUM_THREADS: '2'
+        run: python -u "$RUNNER_TEMP/aeolus_runtime/runtime/forecast.py"
 
       - uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
-          path: rolling
+          path: ${{ runner.temp }}/aeolus_work/site
+          retention-days: 1
 
   deploy:
     needs: generate
@@ -96,6 +68,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - name: Publish validated rolling archive
+      - name: Publish current Aeolus site
         id: deployment
         uses: actions/deploy-pages@v4
